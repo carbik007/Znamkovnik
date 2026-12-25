@@ -1,4 +1,4 @@
-# Známkovník 1.0.2
+# Známkovník 1.0.3
 
 Android 9+ · Jan Carbol / OpenAI
 
@@ -19,8 +19,10 @@ V GitHub Settings → Secrets and variables → Actions vložte dva Repository s
 - ANDROID_KEYSTORE_BASE64: Base64 obsahu keystore
 - ANDROID_KEYSTORE_PASSWORD: heslo klíče a úložiště (stejné)
 
-Zálohujte soubor a heslo bezpečně mimo GitHub. Pro vydání vytvořte tag v1.0.2 na main a pushněte jej. Workflow publikuje Znamkovnik.apk do Releases po úspěšném testu podpisu. Další verze musí zvýšit versionCode (100, 101, …), versionName v app/build.gradle i VERSION v MainActivity; potom nový odpovídající tag. Aplikace sama kontroluje veřejné Releases při spuštění; po potvrzení stáhne a ověří balíček, podpis a vyšší versionCode a otevře systémový instalátor. Android vyžaduje potvrzení instalace a případně povolení instalace z tohoto zdroje.
+Zálohujte soubor a heslo bezpečně mimo GitHub. Pro vydání vytvořte tag v1.0.3 na main a pushněte jej. Workflow publikuje Znamkovnik.apk do Releases po úspěšném testu podpisu. Další verze musí zvýšit versionCode (100, 101, …), versionName v app/build.gradle i VERSION v MainActivity; potom nový odpovídající tag. Aplikace sama kontroluje veřejné Releases při spuštění; po potvrzení stáhne a ověří balíček, podpis a vyšší versionCode a otevře systémový instalátor. Android vyžaduje potvrzení instalace a případně povolení instalace z tohoto zdroje.
 
 Lokálně: Android SDK 35, Gradle 8.9, JDK 17. `gradle :app:assembleDebug`.
 
 Verze 1.0.2 opravuje potvrzovací dialogy WebView a zobrazuje stav rozpoznávání, dobu průběhu i chyby u tlačítka AI.
+
+Verze 1.0.3 používá originální fotografii a druhý snímek s očíslovanou mřížkou, validuje formát bbox a nabízí GPT-6.2 Sol a GPT-6 Luna. Model nemusí přesně lokalizovat známky, výřezy zkontrolujte.

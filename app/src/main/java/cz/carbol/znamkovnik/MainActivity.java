@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private File cameraFile, pendingApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final String REPO = "carbik007/Znamkovnik";
-    private static final String VERSION = "1.0.2";
+    private static final String VERSION = "1.0.3";
     private static final int CAMERA=10, PICK=11, EXPORT=12, INSTALL_PERMISSION=13;
     private String exportText;
     private File transfer() { File f=new File(getCacheDir(),"transfer"); f.mkdirs(); return f; }
@@ -144,7 +144,7 @@ public class MainActivity extends Activity {
     private String apiConfig(){
         JSONObject o=new JSONObject();
         try{
-            o.put("model",apiPrefs().getString("model","gpt-4.1-mini"));
+            o.put("model",apiPrefs().getString("model","gpt-6.2-sol"));
             o.put("configured",!apiKey().isEmpty());
         }catch(Exception e){try{o.put("configured",false).put("keyError",true);}catch(Exception ignored){}}
         return o.toString();
@@ -154,8 +154,9 @@ public class MainActivity extends Activity {
         try{
             String key=apiKey();
             if(key.isEmpty())throw new IOException("Nejprve uložte API klíč.");
-            String model=apiPrefs().getString("model","gpt-4.1-mini");
-            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content","Reply with OK."))).put("max_completion_tokens",64);
+            String model=apiPrefs().getString("model","gpt-6.2-sol");
+            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content","Reply with OK."))).put("max_completion_tokens",256);
+            if(model.startsWith("gpt-6"))body.put("reasoning_effort","low");
             c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
             c.setConnectTimeout(15000);c.setReadTimeout(60000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
             try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
@@ -178,25 +179,67 @@ public class MainActivity extends Activity {
         @JavascriptInterface public boolean saveApiConfig(String key,String model){try{return saveApi(key,model);}catch(Exception e){return false;}}
         @JavascriptInterface public boolean deleteApiKey(){return removeApi();}
         @JavascriptInterface public void testApiConnection(){worker.execute(()->testApi());}
-        @JavascriptInterface public void recognize(String photoId){worker.execute(()->{
-            try{ai(photoId,apiKey(),apiPrefs().getString("model","gpt-4.1-mini"));}
+        @JavascriptInterface public void recognize(String photoId,String expected){worker.execute(()->{
+            try{int count=0;try{count=Math.max(0,Math.min(150,Integer.parseInt(expected)));}catch(Exception ignored){}ai(photoId,apiKey(),apiPrefs().getString("model","gpt-6.2-sol"),count);}
             catch(Exception e){error("Klíč nelze načíst. Zadejte jej znovu v Nastavení.");}
         });}
         @JavascriptInterface public void checkUpdate(boolean manual){worker.execute(()->check(manual));}
         @JavascriptInterface public String version(){return VERSION;}
     }
     private static String read(InputStream is,long max)throws Exception{try(InputStream in=is;ByteArrayOutputStream out=new ByteArrayOutputStream()){copy(in,out,max);return out.toString("UTF-8");}}
-    private void ai(String photoId,String key,String model){
+    // The second image carries an explicit 0–1000 visual coordinate system, independent of model resize.
+    private String coordinateGrid(String photoId) throws Exception {
+        Bitmap source=BitmapFactory.decodeFile(new File(media(),photoId).getPath());
+        if(source==null)throw new IOException("Nelze vytvořit souřadnicovou mřížku.");
+        final int border=48, span=1000, total=1096;
+        Bitmap result=Bitmap.createBitmap(total,total,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(result);
+        canvas.drawColor(Color.WHITE);
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(source,null,new Rect(border,border,border+span,border+span),paint);
+        source.recycle();
+        for(int p=0;p<=1000;p+=50){
+            float n=border+p;
+            boolean major=p%100==0;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setPathEffect(major?null:new DashPathEffect(new float[]{5,6},0));
+            paint.setStrokeWidth(major?2.4f:1.0f);
+            paint.setColor(Color.argb(major?170:85,255,255,255));
+            canvas.drawLine(n,border,n,border+span,paint);canvas.drawLine(border,n,border+span,n,paint);
+            paint.setStrokeWidth(major?1.2f:0.6f);
+            paint.setColor(Color.argb(major?180:90,0,45,75));
+            canvas.drawLine(n,border,n,border+span,paint);canvas.drawLine(border,n,border+span,n,paint);
+            if(major){
+                paint.setPathEffect(null);paint.setStyle(Paint.Style.FILL);paint.setColor(Color.BLACK);
+                paint.setTypeface(Typeface.create(Typeface.DEFAULT,Typeface.BOLD));paint.setTextSize(17);paint.setTextAlign(Paint.Align.CENTER);
+                canvas.drawText(String.valueOf(p),n,32,paint);canvas.drawText(String.valueOf(p),n,total-13,paint);
+                paint.setTextSize(15);paint.setTextAlign(Paint.Align.RIGHT);canvas.drawText(String.valueOf(p),border-5,n+5,paint);
+                paint.setTextAlign(Paint.Align.LEFT);canvas.drawText(String.valueOf(p),border+span+5,n+5,paint);
+            }
+        }
+        try(ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            result.compress(Bitmap.CompressFormat.PNG,100,out);
+            return "data:image/png;base64,"+Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
+        }finally{result.recycle();}
+    }
+    private void ai(String photoId,String key,String model,int expected){
         try{
             if(key.isEmpty())throw new IOException("Zadejte vlastní API klíč.");
             js("aiProgress","Připravuji fotografii pro odeslání…");
             String image=image(photoId);
             if(image.isEmpty())throw new IOException("Fotografii se nepodařilo načíst.");
-            JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text","Analyze this postage stamp album photo. Return JSON object {stamps:[{x,y,w,h,title,country,year,face,series,cancelled,quantity,notes,confidence}]} only. Coordinates are normalized 0..1000 relative to the entire original displayed image; x,y top left, w,h extent. Detect visible stamps individually, preserve attached sheet margins in bounds, do not invent hidden stamps. Quantity only count visible identifiable copies; if unknown use 1 and explain uncertainty. Use Czech for country/title/notes. Unknown fields empty. confidence string high/medium/low. No guessed catalog numbers."))
-                .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",image).put("detail","high")));
-            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",7000);
+            js("aiProgress","Vytvářím přesnou souřadnicovou mřížku…");
+            String grid=coordinateGrid(photoId);
+            String prompt="You are analyzing a postage stamp album. You receive TWO views of the SAME full page: first the clean original, then a square coordinate reference image. The second image has visible numbered axes from 0 to 1000 along both directions; the photograph occupies exactly the area between the 0 and 1000 grid lines. The white border labels are outside the photograph. The photo is stretched to a square only for measuring coordinates. Do not output original pixel coordinates, internal resized pixel coordinates, tile coordinates or percentages. Use the actual labeled grid on image TWO: read LEFT x1, TOP y1, RIGHT x2, BOTTOM y2. Example: a stamp from x=650 to 780 and y=710 to 825 gives bbox [650,710,780,825]. All numbers must be grid coordinates 0..1000. Check each box against the grid, particularly stamps on the right and bottom. Scan every row systematically. Group adjacent identical copies of the SAME stamp design/denomination/country into ONE record, count visibly identifiable copies as quantity, and put bbox tightly around ONE fully visible representative copy, preserving its perforations and attached sheet margin when appropriate. For different designs, denominations or colors, create separate records. Do not count page holders or empty margins as stamps. Do not invent fully hidden stamps; if uncertain mark notes. If multiple nonadjacent copies are confidently identical, group them only if appropriate. Return only JSON object {coordinate_system:'grid_1000',group_count:INTEGER,stamps:[{bbox:[x1,y1,x2,y2],title,country,year,face,series,cancelled,quantity,notes,confidence}]}. group_count equals the number of records; verify group_count by recounting. Czech country/title/notes. Unknown fields empty. confidence high/medium/low. No guessed catalogue numbers.";
+            if(expected>0)prompt+=" The collector expects approximately "+expected+" distinct stamp groups. Use that as a cross-check; report the number actually found and do not invent entries.";
+            JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text",prompt))
+                .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",image).put("detail","high")))
+                .put(new JSONObject().put("type","text").put("text","Image TWO: same page with reference grid. Use the numbered ticks for every bbox."))
+                .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",grid).put("detail","high")));
+            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",10000);
+            if(model.startsWith("gpt-6"))body.put("reasoning_effort","medium");
             HttpURLConnection c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
-            c.setConnectTimeout(20000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
+            c.setConnectTimeout(20000);c.setReadTimeout(300000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
             js("aiProgress","Odesílám fotografii do OpenAI…");
             try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
             js("aiProgress","AI analyzuje stránku alba. Může to trvat několik minut…");
