@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private File cameraFile, pendingApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final String REPO = "carbik007/Znamkovnik";
-    private static final String VERSION = "1.0.3";
+    private static final String VERSION = "1.0.4";
     private static final int CAMERA=10, PICK=11, EXPORT=12, INSTALL_PERMISSION=13;
     private String exportText;
     private File transfer() { File f=new File(getCacheDir(),"transfer"); f.mkdirs(); return f; }
@@ -183,10 +183,37 @@ public class MainActivity extends Activity {
             try{int count=0;try{count=Math.max(0,Math.min(150,Integer.parseInt(expected)));}catch(Exception ignored){}ai(photoId,apiKey(),apiPrefs().getString("model","gpt-6.2-sol"),count);}
             catch(Exception e){error("Klíč nelze načíst. Zadejte jej znovu v Nastavení.");}
         });}
+        @JavascriptInterface public void identifyStamp(String requestId,String picture,String context){worker.execute(()->identifySingleStamp(requestId,picture,context));}
         @JavascriptInterface public void checkUpdate(boolean manual){worker.execute(()->check(manual));}
         @JavascriptInterface public String version(){return VERSION;}
     }
     private static String read(InputStream is,long max)throws Exception{try(InputStream in=is;ByteArrayOutputStream out=new ByteArrayOutputStream()){copy(in,out,max);return out.toString("UTF-8");}}
+    private void identifySingleStamp(String requestId,String picture,String context) {
+        HttpURLConnection c=null;
+        JSONObject reply=new JSONObject();
+        try{
+            reply.put("id",requestId);
+            String key=apiKey();
+            if(key.isEmpty())throw new IOException("Nejprve uložte API klíč v Nastavení.");
+            if(picture==null||picture.length()>10*1024*1024||!picture.startsWith("data:image/jpeg;base64,"))throw new IOException("Výřez není dostupný nebo je příliš velký.");
+            String model=apiPrefs().getString("model","gpt-6.2-sol");
+            String prompt="Identify the ONE postage stamp shown in the crop. Consider the user's existing fields as unverified hints only. Return JSON object with fields title, country, year, face, series, catalogNo, cancelled, condition, identificationNote, priceLowCZK, priceHighCZK, valuationNote, valuationConfidence. Use Czech for text. Year must be the actual issue year (YYYY), not postmark date, or a plausible year range (YYYY-YYYY), empty if not sufficiently identifiable. Explain uncertainty and visible identifiers in identificationNote. Catalogue number only if genuinely certain, otherwise empty. Price is an approximate knowledge-based collectible RETAIL/SECONDARY-MARKET range for ONE physical stamp in its apparent condition, in Czech crowns CZK, not its face value, whole collection or catalogue list price. If condition cannot be determined, explicitly state the assumed common condition. Do not invent recent sales, auction prices, URLs or verified catalogue references: you have no live market data. If identification or pricing is too uncertain, set both priceLowCZK and priceHighCZK to null, and explain why. Use nonnegative numeric values with low <= high, as a conservative broad range; do not make high-value claims without verification. valuationConfidence: high, medium or low; use low when uncertain. State in valuationNote that it is an unverified model estimate, not a professional appraisal. Return only JSON.";
+            JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text",prompt+" Existing hints: "+context.substring(0,Math.min(context.length(),8000))))
+                .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",picture).put("detail","high")));
+            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",2500);
+            if(model.startsWith("gpt-6"))body.put("reasoning_effort","medium");
+            c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
+            c.setConnectTimeout(20000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
+            try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+            int status=c.getResponseCode();
+            if(status!=200)throw new IOException("HTTP "+status+" – zkontrolujte model, klíč a kredit API.");
+            JSONObject response=new JSONObject(read(c.getInputStream(),2*1024*1024));
+            String raw=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+            reply.put("result",new JSONObject(raw));
+        }catch(Exception e){try{reply.put("id",requestId).put("error",e instanceof java.net.SocketTimeoutException?"Vypršel časový limit. Zkuste znovu.":e instanceof IOException?e.getMessage():"AI nevrátila platné údaje. Zkuste znovu.");}catch(Exception ignored){}}
+        finally{if(c!=null)c.disconnect();}
+        js("stampDetailReady",reply.toString());
+    }
     // The second image carries an explicit 0–1000 visual coordinate system, independent of model resize.
     private String coordinateGrid(String photoId) throws Exception {
         Bitmap source=BitmapFactory.decodeFile(new File(media(),photoId).getPath());

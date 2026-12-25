@@ -13,7 +13,8 @@ function saveApiSettings(){const key=document.getElementById('key').value.trim()
 function deleteApiSettings(){if(!confirm('Opravdu odstranit uložený API klíč z tohoto telefonu?'))return;if(N.deleteApiKey()){refreshApi();render();notice('API klíč odstraněn.')}else notice('Klíč se nepodařilo odstranit.')}
 function testApiSettings(){if(testingApi)return;if(!apiConfigured){notice('Nejprve uložte API klíč.');return}if(!confirm('Otestovat vybraný uložený model? Odešle se krátký textový požadavek, který může být zpoplatněn. Žádné fotografie se neodesílají.'))return;testingApi=true;N.testApiConnection();render()}
 window.apiTestResult=function(message){testingApi=false;notice(message);if(tab==='settings')render()};
-const stampDefaults=()=>({title:'',country:'',year:'',face:'',series:'',catalogNo:'',condition:'',cancelled:'Neurčeno',quantity:1,kind:'Samostatná známka',notes:'',confidence:'low',album:'',page:''});
+const stampDefaults=()=>({title:'',country:'',year:'',face:'',series:'',catalogNo:'',condition:'',cancelled:'Neurčeno',quantity:1,kind:'Samostatná známka',notes:'',confidence:'low',album:'',page:'',priceLowCZK:'',priceHighCZK:'',valuationNote:'',valuationConfidence:'',valuationDate:'',identificationNote:''});
+let activeStampDetail=null;
 const id=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,10);
 function notice(s){let t=document.getElementById('toast');t.textContent=s;t.style.display='block';clearTimeout(notice.timer);notice.timer=setTimeout(()=>t.style.display='none',4500)}
 window.nativeNotice=notice;window.nativeError=s=>{if(busy){aiStatus=s;aiStatusType='error';busy=false;aiPending=null;}notice(s);if(tab==='scan'){render();if(aiStatusType==='error')window.scrollTo(0,0)}};
@@ -106,16 +107,63 @@ window.aiReady=function(raw){
  }catch(err){aiStatus='Rozpoznávání AI: '+err.message;aiStatusType='error';render();window.scrollTo(0,0);notice(aiStatus)}
 };
 function field(label,key,s,type='text'){return '<label>'+label+'<input name="'+key+'" type="'+type+'" value="'+e(s[key])+'"></label>'}
-function editForm(s,image,onSave,onDelete){
- modal.innerHTML='<div class="modal"><div class="sheet"><div class="row"><h2>Detail známky</h2><button class="outline small" onclick="closeModal()">Zavřít</button></div><img src="'+e(image)+'"><form id="editForm">'+field('Název / motiv','title',s)+'<div class="split">'+field('Země','country',s)+field('Rok vydání','year',s)+field('Nominální hodnota','face',s)+field('Počet kusů','quantity',s,'number')+'</div>'+field('Série','series',s)+field('Katalogové číslo','catalogNo',s)+field('Typ (známka, blok, okraj, aršík)','kind',s)+field('Razítkování','cancelled',s)+field('Zachovalost','condition',s)+'<div class="split">'+field('Album','album',s)+field('Stránka','page',s)+'</div><label>Poznámka<textarea name="notes">'+e(s.notes)+'</textarea></label><div class="row"><button type="submit">Uložit</button>'+(onDelete?'<button type="button" class="danger" id="deleteStamp">Smazat</button>':'')+'</div></form>'+(s.original?'<button class="outline" style="width:100%;margin-top:12px" id="originalPage">Zobrazit původní stránku</button>':'')+'</div></div>';
- let f=document.getElementById('editForm');f.onsubmit=ev=>{ev.preventDefault();let data=Object.fromEntries(new FormData(f));data.quantity=Math.max(1,Math.min(9999,Math.floor(Number(data.quantity)||1)));onSave({...s,...data,confidence:'confirmed'})};
- if(onDelete)document.getElementById('deleteStamp').onclick=onDelete;
- if(s.original)document.getElementById('originalPage').onclick=()=>{modal.innerHTML='<div class="modal"><div class="sheet"><button class="outline" onclick="closeModal()">Zavřít</button><img style="max-height:none;width:100%;margin-top:12px" src="'+e(N.imageData(s.original))+'"></div></div>'};
+function numericPrice(v){if(v===null||v===undefined||String(v).trim()==='')return null;const n=Number(v);return Number.isFinite(n)&&n>=0&&n<=100000000?Math.round(n*100)/100:null}
+function priceRange(lo,hi){let a=numericPrice(lo),b=numericPrice(hi);if(a===null&&b===null)return null;if(a===null)a=b;if(b===null)b=a;if(a>b)return null;return[a,b]}
+function priceText(a,b){const fmt=v=>new Intl.NumberFormat('cs-CZ',{maximumFractionDigits:2}).format(v);return a===b?fmt(a)+' Kč':fmt(a)+' – '+fmt(b)+' Kč'}
+function updateEstimate(){
+ const form=document.getElementById('editForm'),element=document.getElementById('priceSummary');if(!form||!element)return;
+ const a=form.elements.priceLowCZK.value,b=form.elements.priceHighCZK.value,r=priceRange(a,b),q=Math.max(1,Math.floor(Number(form.elements.quantity.value)||1));
+ if(!r){element.textContent=a!==''||b!==''?'Zkontrolujte zadané rozpětí ceny.':'Cena zatím nebyla stanovena.';return}
+ element.textContent=priceText(r[0],r[1])+' / ks'+(q>1?' · celkem '+priceText(r[0]*q,r[1]*q):'');
 }
-function closeModal(){modal.innerHTML=''}
+function detailStatus(message,type){const el=document.getElementById('stampAiStatus');if(el){el.className='ai-status '+type;el.style.display='block';el.textContent=message}}
+function runStampAI(){
+ const d=activeStampDetail,form=document.getElementById('editForm');if(!d||!form||d.pending)return;
+ refreshApi();if(!apiConfigured){detailStatus('Nejprve uložte API klíč v Nastavení.','error');return}
+ if(!d.image){detailStatus('Fotografie známky není dostupná.','error');return}
+ if(!confirm('Odeslat výřez této známky do OpenAI k určení roku a orientační ceny? Požadavek může být zpoplatněn.'))return;
+ const hints={};for(const k of ['title','country','year','face','series','catalogNo','condition','cancelled','kind'])hints[k]=form.elements[k].value;
+ d.pending=true;d.request=id();document.getElementById('stampAiButton').disabled=true;document.getElementById('stampAiButton').textContent='AI analyzuje známku…';document.getElementById('stampSave').disabled=true;
+ detailStatus('Určuji rok vydání a odhadovanou cenu…','working');
+ try{N.identifyStamp(d.request,d.image,JSON.stringify(hints))}catch{window.stampDetailReady(JSON.stringify({id:d.request,error:'Nepodařilo se spustit analýzu.'}))}
+}
+window.stampDetailReady=function(payload){
+ let data;try{data=JSON.parse(payload)}catch{return}
+ const d=activeStampDetail,form=document.getElementById('editForm');if(!d||!form||data.id!==d.request)return;
+ d.pending=false;document.getElementById('stampAiButton').disabled=false;document.getElementById('stampAiButton').textContent='AI – určit rok a odhad ceny';document.getElementById('stampSave').disabled=false;
+ if(data.error){detailStatus(data.error,'error');return}
+ const r=data.result||{};
+ for(const k of ['title','country','year','face','series','catalogNo','condition','cancelled','identificationNote'])if(typeof r[k]==='string'&&r[k].trim()&&form.elements[k]){
+   if(k==='year'&&!/^\d{4}(\s*[-–]\s*\d{4})?$/.test(r[k].trim()))continue;
+   if(k==='year'||k==='identificationNote'||!form.elements[k].value||form.elements[k].value==='Neurčeno')form.elements[k].value=r[k].trim();
+ }
+ const a=numericPrice(r.priceLowCZK),b=numericPrice(r.priceHighCZK);
+ if(a!==null&&b!==null&&a<=b){form.elements.priceLowCZK.value=a;form.elements.priceHighCZK.value=b;form.elements.valuationDate.value=new Date().toISOString().slice(0,10);form.elements.valuationConfidence.value=['high','medium','low'].includes(r.valuationConfidence)?r.valuationConfidence:'low';}
+ if(typeof r.valuationNote==='string'&&r.valuationNote.trim())form.elements.valuationNote.value=r.valuationNote.trim();
+ updateEstimate();detailStatus('AI dokončila analýzu. '+(form.elements.year.value?'Rok: '+form.elements.year.value+'. ':'Rok se nepodařilo spolehlivě určit. ')+(a!==null&&b!==null&&a<=b?'Odhad: '+priceText(a,b)+' za kus. ':'Nový odhad ceny není dostatečně spolehlivý. ')+'Zkontrolujte údaje a potvrďte uložením.','success');
+};
+function priceField(label,key,s){return '<label>'+label+'<input name="'+key+'" type="number" step="0.01" min="0" max="100000000" inputmode="decimal" value="'+e(s[key])+'" placeholder="Neurčeno"></label>'}
+function editForm(s,image,onSave,onDelete){
+ activeStampDetail={image,pending:false,request:null};
+ modal.innerHTML='<div class="modal"><div class="sheet"><div class="row"><h2>Detail známky</h2><button class="outline small" onclick="closeModal()">Zavřít</button></div><img src="'+e(image)+'"><button style="width:100%;margin-bottom:10px" id="stampAiButton" onclick="runStampAI()">AI – určit rok a odhad ceny</button><div id="stampAiStatus" class="ai-status" style="display:none" role="status"></div><form id="editForm">'+field('Název / motiv','title',s)+'<div class="split">'+field('Země','country',s)+field('Rok vydání','year',s)+field('Nominální hodnota','face',s)+field('Počet kusů','quantity',s,'number')+'</div><label>Upřesnění identifikace<textarea name="identificationNote">'+e(s.identificationNote)+'</textarea></label><div class="card"><h3>Odhadovaná sběratelská cena</h3><div class="split">'+priceField('Od (Kč / ks)','priceLowCZK',s)+priceField('Do (Kč / ks)','priceHighCZK',s)+'</div><div class="notice" id="priceSummary"></div><label>Poznámka k ocenění<textarea name="valuationNote">'+e(s.valuationNote)+'</textarea></label><input type="hidden" name="valuationConfidence" value="'+e(s.valuationConfidence)+'"><input type="hidden" name="valuationDate" value="'+e(s.valuationDate)+'"><p class="sub">Orientační odhad za jeden kus; není ověřený aktuálními prodeji ani znaleckým posudkem.</p></div>'+field('Série','series',s)+field('Katalogové číslo','catalogNo',s)+field('Typ (známka, blok, okraj, aršík)','kind',s)+field('Razítkování','cancelled',s)+field('Zachovalost','condition',s)+'<div class="split">'+field('Album','album',s)+field('Stránka','page',s)+'</div><label>Poznámka<textarea name="notes">'+e(s.notes)+'</textarea></label><div class="row"><button id="stampSave" type="submit">Uložit</button>'+(onDelete?'<button type="button" class="danger" id="deleteStamp">Smazat</button>':'')+'</div></form>'+(s.original?'<button class="outline" style="width:100%;margin-top:12px" id="originalPage">Zobrazit původní stránku</button>':'')+'</div></div>';
+ let f=document.getElementById('editForm');
+ for(const k of ['quantity','priceLowCZK','priceHighCZK'])f.elements[k].oninput=updateEstimate;
+ updateEstimate();
+ f.onsubmit=ev=>{
+  ev.preventDefault();if(activeStampDetail?.pending)return;
+  let data=Object.fromEntries(new FormData(f));data.quantity=Math.max(1,Math.min(9999,Math.floor(Number(data.quantity)||1)));
+  const range=priceRange(data.priceLowCZK,data.priceHighCZK);
+  if(!range&&(data.priceLowCZK!==''||data.priceHighCZK!=='')){detailStatus('Zkontrolujte rozpětí ceny: horní cena nesmí být nižší než dolní.','error');return;}
+  if(range){data.priceLowCZK=range[0];data.priceHighCZK=range[1];if(!data.valuationDate)data.valuationDate=new Date().toISOString().slice(0,10)}else{data.priceLowCZK='';data.priceHighCZK='';data.valuationDate='';data.valuationConfidence=''}
+  onSave({...s,...data,confidence:'confirmed'})
+ };
+ if(onDelete)document.getElementById('deleteStamp').onclick=onDelete;
+ if(s.original)document.getElementById('originalPage').onclick=()=>{activeStampDetail=null;modal.innerHTML='<div class="modal"><div class="sheet"><button class="outline" onclick="closeModal()">Zavřít</button><img style="max-height:none;width:100%;margin-top:12px" src="'+e(N.imageData(s.original))+'"></div></div>'};
+}
+function closeModal(){activeStampDetail=null;modal.innerHTML=''}
 function editBox(i){let b=boxes[i];editForm(b,crop(b),s=>{boxes[i]=s;closeModal();render()},null)}
 function detail(stampId){let s=catalog.find(x=>x.id===stampId);if(!s)return;editForm(s,thumb(s),next=>{if(save(catalog.map(x=>x.id===stampId?next:x))){closeModal();render()}},()=>{if(confirm('Smazat tento záznam z katalogu?')&&save(catalog.filter(x=>x.id!==stampId))){closeModal();render()}})}
 function commitPage(){if(busy){notice('Počkejte na rozpoznání AI.');return}if(!boxes.length)return;let rows=[];for(let b of boxes){let file=N.saveCrop(crop(b));if(!file){notice('Výřez se nepodařilo uložit.');return}let {x,y,w,h,...rest}=b;rows.push({...rest,id:id(),image:file,original:photo.id,album:b.album||photo.album||'',page:b.page||photo.page||'',created:new Date().toISOString(),rect:{x,y,w,h}})}if(save([...catalog,...rows])){photo=null;sourceImage=null;boxes=[];selected=-1;go('catalog');notice('Uloženo '+rows.length+' záznamů')}}
-function exportCsv(){const keys=['title','country','year','face','series','catalogNo','quantity','kind','cancelled','condition','album','page','notes'];const esc=v=>{let str=String(v??'');if(/^[=+\-@]/.test(str))str="'"+str;return '"'+str.replace(/"/g,'""')+'"'};N.exportCsv('\ufeff'+['Název;Země;Rok;Hodnota;Série;Katalogové číslo;Počet;Typ;Razítkování;Zachovalost;Album;Stránka;Poznámka',...catalog.map(s=>keys.map(k=>esc(s[k])).join(';'))].join('\r\n'))}
+function exportCsv(){const keys=['title','country','year','face','series','catalogNo','quantity','kind','cancelled','condition','album','page','notes','identificationNote','priceLowCZK','priceHighCZK','valuationNote','valuationConfidence','valuationDate'];const esc=v=>{let str=String(v??'');if(/^[=+\-@]/.test(str))str="'"+str;return '"'+str.replace(/"/g,'""')+'"'};N.exportCsv('\ufeff'+['Název;Země;Rok;Hodnota;Série;Katalogové číslo;Počet;Typ;Razítkování;Zachovalost;Album;Stránka;Poznámka;Upřesnění identifikace;Odhad od KČ/ks;Odhad do KČ/ks;Poznámka k ocenění;Jistota ocenění;Datum odhadu',...catalog.map(s=>keys.map(k=>esc(s[k])).join(';'))].join('\r\n'))}
 refreshApi();render();setTimeout(()=>N.checkUpdate(false),1200);
 </script></body></html>
