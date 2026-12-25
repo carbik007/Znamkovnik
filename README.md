@@ -19,7 +19,7 @@ V GitHub Settings → Secrets and variables → Actions vložte dva Repository s
 - ANDROID_KEYSTORE_BASE64: Base64 obsahu keystore
 - ANDROID_KEYSTORE_PASSWORD: heslo klíče a úložiště (stejné)
 
-Zálohujte soubor a heslo bezpečně mimo GitHub. Pro vydání vytvořte tag v1.0.4 na main a pushněte jej. Workflow publikuje Znamkovnik.apk do Releases po úspěšném testu podpisu. Další verze musí zvýšit versionCode (100, 101, …), versionName v app/build.gradle i VERSION v MainActivity; potom nový odpovídající tag. Aplikace sama kontroluje veřejné Releases při spuštění; po potvrzení stáhne a ověří balíček, podpis a vyšší versionCode a otevře systémový instalátor. Android vyžaduje potvrzení instalace a případně povolení instalace z tohoto zdroje.
+Zálohujte soubor a heslo bezpečně mimo GitHub. Po zvýšení versionCode, versionName v app/build.gradle i VERSION v MainActivity a push do main GitHub Actions automaticky vytvoří nový tag a publikuje podepsané Znamkovnik.apk do Releases. Workflow kontroluje, že čísla verzí souhlasí a certifikát APK má shodný otisk s trvalým klíčem. Již vydanou verzi znovu nevydává. Podpisový klíč nesmí být nahrazen jiným. Aplikace sama kontroluje veřejné Releases při spuštění; po potvrzení stáhne a ověří balíček, podpis a vyšší versionCode a otevře systémový instalátor. Android vyžaduje potvrzení instalace a případně povolení instalace z tohoto zdroje.
 
 Lokálně: Android SDK 35, Gradle 8.9, JDK 17. `gradle :app:assembleDebug`.
 

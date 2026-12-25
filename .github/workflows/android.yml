@@ -33,48 +33,128 @@ jobs:
           name: Znamkovnik-test
           path: app/build/outputs/apk/debug/app-debug.apk
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: znamkovnik-stable-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine whether to publish a new version
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" app/build.gradle)
+          CODE=$(sed -n 's/.*versionCode \([0-9][0-9]*\).*/\1/p' app/build.gradle)
+          JAVA_VERSION=$(sed -n 's/.*private static final String VERSION = "\(.*\)";/\1/p' app/src/main/java/cz/carbol/znamkovnik/MainActivity.java)
+          test "$VERSION" = "$JAVA_VERSION"
+          TAG="v$VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then test "$TAG" = "$GITHUB_REF_NAME"; fi
+          gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          python3 - "$VERSION" "$CODE" "$RUNNER_TEMP/releases.json" "$GITHUB_OUTPUT" <<'PY'
+          import json,re,sys
+          version,code,releases_file,out=sys.argv[1:]
+          if not re.fullmatch(r'[0-9]+\.[0-9]\.[0-9]',version):
+              raise SystemExit('Version must match major.minor.patch with single-digit minor/patch')
+          version_tuple=tuple(map(int,version.split('.')))
+          major,minor,patch=version_tuple
+          if int(code)!=major*100+minor*10+patch:
+              raise SystemExit('versionCode does not match app version')
+          releases=json.load(open(releases_file))
+          tag='v'+version
+          existing=next((x for x in releases if x['tagName']==tag),None)
+          if existing and (existing['isDraft'] or existing['isPrerelease']):
+              raise SystemExit('Existing draft or prerelease must be checked before publishing')
+          stable=[]
+          for x in releases:
+              if not x['isDraft'] and not x['isPrerelease'] and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',x['tagName']):
+                  stable.append(tuple(map(int,x['tagName'][1:].split('.'))))
+          if not existing and stable and version_tuple<max(stable):
+              raise SystemExit('Refusing to publish an older version')
+          with open(out,'a') as f:
+              f.write('tag='+tag+'\n')
+              f.write('publish='+('false' if existing else 'true')+'\n')
+          print('Version',version,'already published' if existing else 'will be published')
+          PY
+      - name: Verify existing version
+        if: steps.plan.outputs.publish == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets.txt"
+          grep -Fxq 'Znamkovnik.apk' "$RUNNER_TEMP/assets.txt"
+          grep -Fxq 'Znamkovnik.apk.sha256' "$RUNNER_TEMP/assets.txt"
+      - name: Check release tag
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+            test "$(git rev-list -n1 "$TAG")" = "$GITHUB_SHA"
+          fi
       - uses: actions/setup-java@v4
+        if: steps.plan.outputs.publish == 'true'
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.plan.outputs.publish == 'true'
         with:
           gradle-version: '8.9'
-      - run: |
+      - name: Install Android SDK
+        if: steps.plan.outputs.publish == 'true'
+        run: |
           if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
           fi
-      - name: Verify version and configure signing
+      - name: Configure private signing
+        if: steps.plan.outputs.publish == 'true'
         env:
           STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           SIGNING_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           test -n "$STORE" && test -n "$SIGNING_PASSWORD" || { echo 'Missing release signing secrets'; exit 1; }
-          VERSION=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" app/build.gradle)
-          test "v$VERSION" = "$GITHUB_REF_NAME"
+          umask 077
           printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/znamkovnik.jks"
-          chmod 600 "$RUNNER_TEMP/znamkovnik.jks"
-      - name: Build signed APK
+      - name: Build and verify signed APK
+        if: steps.plan.outputs.publish == 'true'
         env:
           SIGNING_STORE_FILE: ${{ runner.temp }}/znamkovnik.jks
           SIGNING_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          EXPECTED_CERT_SHA256: feeae34ce57cc766fd0310bc77cf7117a51addaef6b4fafc501746535c24f02d
         run: |
           gradle :app:assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk Znamkovnik.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify Znamkovnik.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs Znamkovnik.apk > "$RUNNER_TEMP/cert.txt"
+          ACTUAL=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/cert.txt")
+          test "$ACTUAL" = "$EXPECTED_CERT_SHA256" || { echo 'ERROR: signing certificate does not match the permanent app certificate'; exit 1; }
+          echo "Verified permanent signing certificate SHA-256: $ACTUAL"
           sha256sum Znamkovnik.apk > Znamkovnik.apk.sha256
       - name: Publish GitHub release
+        if: steps.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Znamkovnik.apk Znamkovnik.apk.sha256 --title "Známkovník $GITHUB_REF_NAME" --generate-notes
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release create "$TAG" Znamkovnik.apk Znamkovnik.apk.sha256 --target "$GITHUB_SHA" --title "Známkovník $TAG" --generate-notes --latest
+          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/published-assets.txt"
+          grep -Fxq 'Znamkovnik.apk' "$RUNNER_TEMP/published-assets.txt"
+          grep -Fxq 'Znamkovnik.apk.sha256' "$RUNNER_TEMP/published-assets.txt"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.publish == 'true'
+        with:
+          name: Znamkovnik-stable
+          path: |
+            Znamkovnik.apk
+            Znamkovnik.apk.sha256
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/znamkovnik.jks"
