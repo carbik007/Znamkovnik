@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private File cameraFile, pendingApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final String REPO = "carbik007/Znamkovnik";
-    private static final String VERSION = "1.0.1";
+    private static final String VERSION = "1.0.2";
     private static final int CAMERA=10, PICK=11, EXPORT=12, INSTALL_PERMISSION=13;
     private String exportText;
     private File transfer() { File f=new File(getCacheDir(),"transfer"); f.mkdirs(); return f; }
@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setAllowFileAccessFromFileURLs(false);
         web.getSettings().setAllowUniversalAccessFromFileURLs(false);
+        web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r){ return true; }
         });
@@ -188,19 +189,29 @@ public class MainActivity extends Activity {
     private void ai(String photoId,String key,String model){
         try{
             if(key.isEmpty())throw new IOException("Zadejte vlastní API klíč.");
+            js("aiProgress","Připravuji fotografii pro odeslání…");
             String image=image(photoId);
+            if(image.isEmpty())throw new IOException("Fotografii se nepodařilo načíst.");
             JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text","Analyze this postage stamp album photo. Return JSON object {stamps:[{x,y,w,h,title,country,year,face,series,cancelled,quantity,notes,confidence}]} only. Coordinates are normalized 0..1000 relative to the entire original displayed image; x,y top left, w,h extent. Detect visible stamps individually, preserve attached sheet margins in bounds, do not invent hidden stamps. Quantity only count visible identifiable copies; if unknown use 1 and explain uncertainty. Use Czech for country/title/notes. Unknown fields empty. confidence string high/medium/low. No guessed catalog numbers."))
                 .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",image).put("detail","high")));
             JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",7000);
             HttpURLConnection c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
             c.setConnectTimeout(20000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
+            js("aiProgress","Odesílám fotografii do OpenAI…");
             try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+            js("aiProgress","AI analyzuje stránku alba. Může to trvat několik minut…");
             int status=c.getResponseCode();
-            if(status!=200){c.disconnect();throw new IOException("AI vrátila HTTP "+status+". Zkontrolujte klíč, model a kredit.");}
+            if(status!=200){
+                c.disconnect();
+                String reason=status==401?"Neplatný API klíč.":status==403?"Klíč nemá potřebné oprávnění.":status==429?"Překročen limit nebo chybí kredit API.":status==404?"Vybraný model není dostupný.":status==400?"Požadavek byl odmítnut. Zkontrolujte vybraný model.":"Zkuste znovu za chvíli.";
+                throw new IOException("HTTP "+status+" – "+reason);
+            }
+            js("aiProgress","Zpracovávám nalezené známky…");
             JSONObject response=new JSONObject(read(c.getInputStream(),4*1024*1024));c.disconnect();
             String result=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
             new JSONObject(result).getJSONArray("stamps");js("aiReady",result);
-        }catch(Exception e){error("Rozpoznávání AI: "+e.getMessage());}
+        }catch(java.net.SocketTimeoutException e){error("Rozpoznávání AI: vypršel časový limit. Zkuste znovu, případně použijte menší fotografii.");}
+        catch(Exception e){error("Rozpoznávání AI: "+(e.getMessage()==null?"Neznámá chyba":e.getMessage()));}
     }
     private static int versionCode(String tag){
         try{String[] a=tag.replaceFirst("^v","").split("\\.");if(a.length!=3)return -1;int major=Integer.parseInt(a[0]),minor=Integer.parseInt(a[1]),patch=Integer.parseInt(a[2]);if(major<0||minor<0||patch<0||minor>9||patch>9)return -1;return major*100+minor*10+patch;}catch(Exception e){return -1;}
