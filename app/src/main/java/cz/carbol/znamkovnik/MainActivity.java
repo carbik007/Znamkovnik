@@ -17,13 +17,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import android.util.Base64;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
     private WebView web;
     private File cameraFile, pendingApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final String REPO = "carbik007/Znamkovnik";
-    private static final String VERSION = "1.0.0";
+    private static final String VERSION = "1.0.1";
     private static final int CAMERA=10, PICK=11, EXPORT=12, INSTALL_PERMISSION=13;
     private String exportText;
     private File transfer() { File f=new File(getCacheDir(),"transfer"); f.mkdirs(); return f; }
@@ -92,6 +99,72 @@ public class MainActivity extends Activity {
         return "data:image/jpeg;base64,"+Base64.encodeToString(java.nio.file.Files.readAllBytes(f.toPath()),Base64.NO_WRAP);
     }
     private File db(){return new File(getFilesDir(),"catalog.json");}
+    private static final String API_ALIAS="znamkovnik_api_aes_v1";
+    private SharedPreferences apiPrefs(){return getSharedPreferences("api_settings",MODE_PRIVATE);}
+    private synchronized SecretKey apiSecretKey() throws Exception {
+        KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+        if(ks.containsAlias(API_ALIAS))return (SecretKey)ks.getKey(API_ALIAS,null);
+        KeyGenerator kg=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(API_ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).setRandomizedEncryptionRequired(true).build());
+        return kg.generateKey();
+    }
+    private synchronized String apiKey() throws Exception {
+        String blob=apiPrefs().getString("encrypted_key","");
+        String iv=apiPrefs().getString("iv","");
+        if(blob.isEmpty()||iv.isEmpty())return "";
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE,apiSecretKey(),new GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP)));
+        return new String(cipher.doFinal(Base64.decode(blob,Base64.NO_WRAP)),StandardCharsets.UTF_8);
+    }
+    private synchronized boolean saveApi(String key,String model) throws Exception {
+        model=model.trim();
+        if(model.isEmpty()||model.length()>100||!model.matches("[A-Za-z0-9._:-]+"))return false;
+        SharedPreferences.Editor editor=apiPrefs().edit().putString("model",model);
+        if(key!=null&&!key.trim().isEmpty()){
+            key=key.trim();
+            if(key.length()>4096||key.contains(" ")||key.contains("\n")||key.contains("\r"))return false;
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE,apiSecretKey());
+            editor.putString("encrypted_key",Base64.encodeToString(cipher.doFinal(key.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP));
+            editor.putString("iv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP));
+        }
+        return editor.commit();
+    }
+    private synchronized boolean removeApi(){
+        try{
+            if(!apiPrefs().edit().remove("encrypted_key").remove("iv").commit())return false;
+            KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+            if(ks.containsAlias(API_ALIAS))ks.deleteEntry(API_ALIAS);
+            return true;
+        }catch(Exception e){return false;}
+    }
+    private String apiConfig(){
+        JSONObject o=new JSONObject();
+        try{
+            o.put("model",apiPrefs().getString("model","gpt-4.1-mini"));
+            o.put("configured",!apiKey().isEmpty());
+        }catch(Exception e){try{o.put("configured",false).put("keyError",true);}catch(Exception ignored){}}
+        return o.toString();
+    }
+    private void testApi(){
+        HttpURLConnection c=null;
+        try{
+            String key=apiKey();
+            if(key.isEmpty())throw new IOException("Nejprve uložte API klíč.");
+            String model=apiPrefs().getString("model","gpt-4.1-mini");
+            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content","Reply with OK."))).put("max_completion_tokens",64);
+            c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
+            c.setConnectTimeout(15000);c.setReadTimeout(60000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
+            try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+            int status=c.getResponseCode();
+            if(status!=200)throw new IOException("HTTP "+status+" – ověřte klíč, model, oprávnění a kredit.");
+            new JSONObject(read(c.getInputStream(),1024*1024)).getJSONArray("choices");
+            js("apiTestResult","OK – připojení k API a vybranému modelu funguje.");
+        }catch(Exception e){js("apiTestResult","Test se nezdařil: "+(e instanceof IOException?e.getMessage():"Zkontrolujte připojení a nastavení."));}
+        finally{if(c!=null)c.disconnect();}
+    }
     class Bridge {
         @JavascriptInterface public void camera(){runOnUiThread(()->capture());}
         @JavascriptInterface public void pickImage(){runOnUiThread(()->pick());}
@@ -100,7 +173,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String imageData(String id){try{return image(id);}catch(Exception e){return "";}}
         @JavascriptInterface public String saveCrop(String base64){try{String id=UUID.randomUUID()+".jpg";byte[] bytes=Base64.decode(base64.substring(base64.indexOf(',')+1),Base64.DEFAULT);if(bytes.length>20*1024*1024)return "";try(OutputStream out=new FileOutputStream(new File(media(),id))){out.write(bytes);}return id;}catch(Exception e){return "";}}
         @JavascriptInterface public void exportCsv(String csv){exportText=csv;runOnUiThread(()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/csv");i.putExtra(Intent.EXTRA_TITLE,"znamkovnik.csv");startActivityForResult(i,EXPORT);});}
-        @JavascriptInterface public void recognize(String photoId,String key,String model){worker.execute(()->ai(photoId,key,model));}
+        @JavascriptInterface public String getApiConfig(){return apiConfig();}
+        @JavascriptInterface public boolean saveApiConfig(String key,String model){try{return saveApi(key,model);}catch(Exception e){return false;}}
+        @JavascriptInterface public boolean deleteApiKey(){return removeApi();}
+        @JavascriptInterface public void testApiConnection(){worker.execute(()->testApi());}
+        @JavascriptInterface public void recognize(String photoId){worker.execute(()->{
+            try{ai(photoId,apiKey(),apiPrefs().getString("model","gpt-4.1-mini"));}
+            catch(Exception e){error("Klíč nelze načíst. Zadejte jej znovu v Nastavení.");}
+        });}
         @JavascriptInterface public void checkUpdate(boolean manual){worker.execute(()->check(manual));}
         @JavascriptInterface public String version(){return VERSION;}
     }
@@ -111,7 +191,7 @@ public class MainActivity extends Activity {
             String image=image(photoId);
             JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text","Analyze this postage stamp album photo. Return JSON object {stamps:[{x,y,w,h,title,country,year,face,series,cancelled,quantity,notes,confidence}]} only. Coordinates are normalized 0..1000 relative to the entire original displayed image; x,y top left, w,h extent. Detect visible stamps individually, preserve attached sheet margins in bounds, do not invent hidden stamps. Quantity only count visible identifiable copies; if unknown use 1 and explain uncertainty. Use Czech for country/title/notes. Unknown fields empty. confidence string high/medium/low. No guessed catalog numbers."))
                 .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",image).put("detail","high")));
-            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_tokens",7000);
+            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",7000);
             HttpURLConnection c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
             c.setConnectTimeout(20000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
             try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}

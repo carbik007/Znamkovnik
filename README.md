@@ -1,10 +1,10 @@
-# Známkovník 1.0.0
+# Známkovník 1.0.1
 
 Android 9+ · Jan Carbol / OpenAI
 
 Digitalizace filatelistických alb. Fotografování celé stránky, import obrázku, návrh výřezů, ruční kreslení a úprava obdélníků, galerie a katalog, počet kusů, údaje, filtrování, CSV. Originální soubor a normalizovaný náhled zůstávají v privátním úložišti aplikace.
 
-Automatická detekce bez AI je heuristika pro světlé známky na tmavém pozadí. Překryvy, světlé stránky a reflexe mohou vyžadovat ruční úpravu. Volitelná AI (OpenAI, vlastní API klíč s kreditem) navrhne výřezy a popisy; fotografie se odesílá jen po potvrzení, klíč se neukládá na disk. Nejde o garantovanou katalogovou identifikaci. Zcela skrytou známku nelze z fotografie poznat. CSV neobsahuje obrázky a není úplnou zálohou.
+Automatická detekce bez AI je heuristika pro světlé známky na tmavém pozadí. Překryvy, světlé stránky a reflexe mohou vyžadovat ruční úpravu. Volitelná AI (OpenAI, vlastní API klíč s kreditem) navrhne výřezy a popisy; fotografie se odesílá jen po potvrzení, klíč se ukládá šifrovaně v privátním úložišti aplikace pomocí Android Keystore a lze jej otestovat nebo odstranit v Nastavení. Nejde o garantovanou katalogovou identifikaci. Zcela skrytou známku nelze z fotografie poznat. CSV neobsahuje obrázky a není úplnou zálohou.
 
 ## Sestavení a aktualizace
 
@@ -19,6 +19,6 @@ V GitHub Settings → Secrets and variables → Actions vložte dva Repository s
 - ANDROID_KEYSTORE_BASE64: Base64 obsahu keystore
 - ANDROID_KEYSTORE_PASSWORD: heslo klíče a úložiště (stejné)
 
-Zálohujte soubor a heslo bezpečně mimo GitHub. Pro vydání vytvořte tag v1.0.0 na main a pushněte jej. Workflow publikuje Znamkovnik.apk do Releases po úspěšném testu podpisu. Další verze musí zvýšit versionCode (100, 101, …), versionName v app/build.gradle i VERSION v MainActivity; potom nový odpovídající tag. Aplikace sama kontroluje veřejné Releases při spuštění; po potvrzení stáhne a ověří balíček, podpis a vyšší versionCode a otevře systémový instalátor. Android vyžaduje potvrzení instalace a případně povolení instalace z tohoto zdroje.
+Zálohujte soubor a heslo bezpečně mimo GitHub. Pro vydání vytvořte tag v1.0.1 na main a pushněte jej. Workflow publikuje Znamkovnik.apk do Releases po úspěšném testu podpisu. Další verze musí zvýšit versionCode (100, 101, …), versionName v app/build.gradle i VERSION v MainActivity; potom nový odpovídající tag. Aplikace sama kontroluje veřejné Releases při spuštění; po potvrzení stáhne a ověří balíček, podpis a vyšší versionCode a otevře systémový instalátor. Android vyžaduje potvrzení instalace a případně povolení instalace z tohoto zdroje.
 
 Lokálně: Android SDK 35, Gradle 8.9, JDK 17. `gradle :app:assembleDebug`.
