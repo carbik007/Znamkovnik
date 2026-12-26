@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private File cameraFile, pendingApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final String REPO = "carbik007/Znamkovnik";
-    private static final String VERSION = "1.0.4";
+    private static final String VERSION = "1.0.5";
     private static final int CAMERA=10, PICK=11, EXPORT=12, INSTALL_PERMISSION=13;
     private String exportText;
     private File transfer() { File f=new File(getCacheDir(),"transfer"); f.mkdirs(); return f; }
@@ -53,6 +53,9 @@ public class MainActivity extends Activity {
         setContentView(web);
         web.loadUrl("file:///android_asset/index.html");
     }
+    @Override public void onBackPressed(){
+        web.evaluateJavascript("typeof closePreview === 'function' && closePreview()",handled->{if(!"true".equals(handled))super.onBackPressed();});
+    }
     @Override protected void onSaveInstanceState(Bundle s){super.onSaveInstanceState(s);if(cameraFile!=null)s.putString("camera",cameraFile.getAbsolutePath());}
     private void js(String fn,String value){runOnUiThread(()->web.evaluateJavascript("window."+fn+"("+JSONObject.quote(value)+")",null));}
     private void error(String msg){js("nativeError",msg);}
@@ -68,7 +71,43 @@ public class MainActivity extends Activity {
             startActivityForResult(i,CAMERA);
         }catch(Exception e){error("Fotoaparát není dostupný: "+e.getMessage());}
     }
-    private void pick(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK);}
+    private void pick(){
+        try{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i,PICK);
+        }catch(ActivityNotFoundException e){error("Výběr souboru není dostupný.");}
+    }
+    private void pickGallery(){
+        try{
+            Intent i;
+            if(Build.VERSION.SDK_INT>=33){i=new Intent(MediaStore.ACTION_PICK_IMAGES);i.setType("image/*");}
+            else {i=new Intent(Intent.ACTION_PICK);i.setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,"image/*");}
+            startActivityForResult(i,PICK);
+        }catch(ActivityNotFoundException e){
+            try{Intent i=new Intent(Intent.ACTION_GET_CONTENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK);}
+            catch(ActivityNotFoundException ex){pick();}
+        }
+    }
+    private void rotatePhoto(String baseId,int degrees){
+        Bitmap original=null,rotated=null;
+        File output=null;
+        try{
+            if(!baseId.matches("[A-Za-z0-9._-]+")||baseId.contains("..")||degrees%90!=0)throw new IOException("Neplatná fotografie nebo úhel.");
+            int angle=((degrees%360)+360)%360;
+            String id=baseId;
+            if(angle!=0){
+                original=BitmapFactory.decodeFile(new File(media(),baseId).getPath());
+                if(original==null)throw new IOException("Fotografii nelze načíst.");
+                Matrix matrix=new Matrix();matrix.postRotate(angle);
+                rotated=Bitmap.createBitmap(original,0,0,original.getWidth(),original.getHeight(),matrix,true);
+                id=UUID.randomUUID()+".jpg";output=new File(media(),id);
+                try(OutputStream out=new FileOutputStream(output)){if(!rotated.compress(Bitmap.CompressFormat.JPEG,93,out))throw new IOException("Fotografii nelze uložit.");}
+            }
+            String data=image(id);if(data.isEmpty())throw new IOException("Fotografii nelze načíst.");
+            js("photoRotated",new JSONObject().put("id",id).put("data",data).toString());
+        }catch(Exception e){if(output!=null)output.delete();js("rotationError","Otočení se nezdařilo: "+e.getMessage());}
+        finally{if(rotated!=null&&rotated!=original)rotated.recycle();if(original!=null)original.recycle();}
+    }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request==INSTALL_PERMISSION){if(getPackageManager().canRequestPackageInstalls() && pendingApk!=null)install(pendingApk);return;}
@@ -170,6 +209,8 @@ public class MainActivity extends Activity {
     class Bridge {
         @JavascriptInterface public void camera(){runOnUiThread(()->capture());}
         @JavascriptInterface public void pickImage(){runOnUiThread(()->pick());}
+        @JavascriptInterface public void pickGallery(){runOnUiThread(()->MainActivity.this.pickGallery());}
+        @JavascriptInterface public void rotatePhoto(String baseId,int angle){worker.execute(()->MainActivity.this.rotatePhoto(baseId,angle));}
         @JavascriptInterface public String load(){try{return db().exists()?new String(java.nio.file.Files.readAllBytes(db().toPath()),StandardCharsets.UTF_8):"[]";}catch(Exception e){return "[]";}}
         @JavascriptInterface public boolean save(String json){try{new JSONArray(json); File temp=new File(getFilesDir(),"catalog.tmp"); try(FileOutputStream out=new FileOutputStream(temp)){out.write(json.getBytes(StandardCharsets.UTF_8));out.getFD().sync();}return temp.renameTo(db());}catch(Exception e){return false;}}
         @JavascriptInterface public String imageData(String id){try{return image(id);}catch(Exception e){return "";}}
@@ -316,3 +357,4 @@ public class MainActivity extends Activity {
         Intent i=new Intent(Intent.ACTION_VIEW);i.setDataAndType(shared(apk),"application/vnd.android.package-archive");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(i);
     }
 }
+
