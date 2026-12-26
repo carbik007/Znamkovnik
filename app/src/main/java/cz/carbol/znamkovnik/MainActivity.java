@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private File cameraFile, pendingApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final String REPO = "carbik007/Znamkovnik";
-    private static final String VERSION = "1.0.5";
+    private static final String VERSION = "1.0.6";
     private static final int CAMERA=10, PICK=11, EXPORT=12, INSTALL_PERMISSION=13;
     private String exportText;
     private File transfer() { File f=new File(getCacheDir(),"transfer"); f.mkdirs(); return f; }
@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
         web.loadUrl("file:///android_asset/index.html");
     }
     @Override public void onBackPressed(){
-        web.evaluateJavascript("typeof closePreview === 'function' && closePreview()",handled->{if(!"true".equals(handled))super.onBackPressed();});
+        web.evaluateJavascript("(typeof closeApiReceipt === 'function' && closeApiReceipt()) || (typeof closePreview === 'function' && closePreview())",handled->{if(!"true".equals(handled))super.onBackPressed();});
     }
     @Override protected void onSaveInstanceState(Bundle s){super.onSaveInstanceState(s);if(cameraFile!=null)s.putString("camera",cameraFile.getAbsolutePath());}
     private void js(String fn,String value){runOnUiThread(()->web.evaluateJavascript("window."+fn+"("+JSONObject.quote(value)+")",null));}
@@ -184,27 +184,48 @@ public class MainActivity extends Activity {
         JSONObject o=new JSONObject();
         try{
             o.put("model",apiPrefs().getString("model","gpt-6.2-sol"));
+            o.put("usdCzk",usdCzk());
             o.put("configured",!apiKey().isEmpty());
         }catch(Exception e){try{o.put("configured",false).put("keyError",true);}catch(Exception ignored){}}
         return o.toString();
     }
+    private static final String DEFAULT_USD_CZK="22.915";
+    private double usdCzk(){
+        try{
+            double value=Double.parseDouble(apiPrefs().getString("usd_czk",DEFAULT_USD_CZK));
+            return Double.isFinite(value)&&value>0&&value<=1000?value:Double.parseDouble(DEFAULT_USD_CZK);
+        }catch(Exception e){return Double.parseDouble(DEFAULT_USD_CZK);}
+    }
+    private void reportApiCost(String operation,String requestedModel,JSONObject response){
+        try{
+            JSONObject receipt=new JSONObject().put("operation",operation)
+                .put("model",response==null?requestedModel:response.optString("model",requestedModel))
+                .put("tier",response==null?"default":response.optString("service_tier","default"))
+                .put("usdCzk",usdCzk());
+            if(response!=null){
+                JSONObject usage=response.optJSONObject("usage");
+                if(usage!=null)receipt.put("usage",usage);
+            }
+            js("apiCostReady",receipt.toString());
+        }catch(Exception e){js("nativeNotice","Údaje o ceně požadavku se nepodařilo zobrazit.");}
+    }
     private void testApi(){
-        HttpURLConnection c=null;
+        HttpURLConnection c=null;JSONObject response=null;boolean attempted=false;String model="";
         try{
             String key=apiKey();
             if(key.isEmpty())throw new IOException("Nejprve uložte API klíč.");
-            String model=apiPrefs().getString("model","gpt-6.2-sol");
-            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content","Reply with OK."))).put("max_completion_tokens",256);
+            model=apiPrefs().getString("model","gpt-6.2-sol");
+            JSONObject body=new JSONObject().put("model",model).put("service_tier","default").put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content","Reply with OK."))).put("max_completion_tokens",256);
             if(model.startsWith("gpt-6"))body.put("reasoning_effort","low");
             c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
             c.setConnectTimeout(15000);c.setReadTimeout(60000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
-            try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+            attempted=true;try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
             int status=c.getResponseCode();
             if(status!=200)throw new IOException("HTTP "+status+" – ověřte klíč, model, oprávnění a kredit.");
-            new JSONObject(read(c.getInputStream(),1024*1024)).getJSONArray("choices");
+            response=new JSONObject(read(c.getInputStream(),1024*1024));response.getJSONArray("choices");
             js("apiTestResult","OK – připojení k API a vybranému modelu funguje.");
         }catch(Exception e){js("apiTestResult","Test se nezdařil: "+(e instanceof IOException?e.getMessage():"Zkontrolujte připojení a nastavení."));}
-        finally{if(c!=null)c.disconnect();}
+        finally{if(c!=null)c.disconnect();if(attempted)reportApiCost("Test připojení API",model,response);}
     }
     class Bridge {
         @JavascriptInterface public void camera(){runOnUiThread(()->capture());}
@@ -217,6 +238,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String saveCrop(String base64){try{String id=UUID.randomUUID()+".jpg";byte[] bytes=Base64.decode(base64.substring(base64.indexOf(',')+1),Base64.DEFAULT);if(bytes.length>20*1024*1024)return "";try(OutputStream out=new FileOutputStream(new File(media(),id))){out.write(bytes);}return id;}catch(Exception e){return "";}}
         @JavascriptInterface public void exportCsv(String csv){exportText=csv;runOnUiThread(()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/csv");i.putExtra(Intent.EXTRA_TITLE,"znamkovnik.csv");startActivityForResult(i,EXPORT);});}
         @JavascriptInterface public String getApiConfig(){return apiConfig();}
+        @JavascriptInterface public boolean saveUsdCzk(String rate){
+            try{
+                double n=Double.parseDouble(rate.replace(',','.'));
+                if(!Double.isFinite(n)||n<=0||n>1000)return false;
+                return apiPrefs().edit().putString("usd_czk",Double.toString(n)).commit();
+            }catch(Exception e){return false;}
+        }
         @JavascriptInterface public boolean saveApiConfig(String key,String model){try{return saveApi(key,model);}catch(Exception e){return false;}}
         @JavascriptInterface public boolean deleteApiKey(){return removeApi();}
         @JavascriptInterface public void testApiConnection(){worker.execute(()->testApi());}
@@ -230,30 +258,31 @@ public class MainActivity extends Activity {
     }
     private static String read(InputStream is,long max)throws Exception{try(InputStream in=is;ByteArrayOutputStream out=new ByteArrayOutputStream()){copy(in,out,max);return out.toString("UTF-8");}}
     private void identifySingleStamp(String requestId,String picture,String context) {
-        HttpURLConnection c=null;
+        HttpURLConnection c=null;JSONObject response=null;boolean attempted=false;String model="";
         JSONObject reply=new JSONObject();
         try{
             reply.put("id",requestId);
             String key=apiKey();
             if(key.isEmpty())throw new IOException("Nejprve uložte API klíč v Nastavení.");
             if(picture==null||picture.length()>10*1024*1024||!picture.startsWith("data:image/jpeg;base64,"))throw new IOException("Výřez není dostupný nebo je příliš velký.");
-            String model=apiPrefs().getString("model","gpt-6.2-sol");
+            model=apiPrefs().getString("model","gpt-6.2-sol");
             String prompt="Identify the ONE postage stamp shown in the crop. Consider the user's existing fields as unverified hints only. Return JSON object with fields title, country, year, face, series, catalogNo, cancelled, condition, identificationNote, priceLowCZK, priceHighCZK, valuationNote, valuationConfidence. Use Czech for text. Year must be the actual issue year (YYYY), not postmark date, or a plausible year range (YYYY-YYYY), empty if not sufficiently identifiable. Explain uncertainty and visible identifiers in identificationNote. Catalogue number only if genuinely certain, otherwise empty. Price is an approximate knowledge-based collectible RETAIL/SECONDARY-MARKET range for ONE physical stamp in its apparent condition, in Czech crowns CZK, not its face value, whole collection or catalogue list price. If condition cannot be determined, explicitly state the assumed common condition. Do not invent recent sales, auction prices, URLs or verified catalogue references: you have no live market data. If identification or pricing is too uncertain, set both priceLowCZK and priceHighCZK to null, and explain why. Use nonnegative numeric values with low <= high, as a conservative broad range; do not make high-value claims without verification. valuationConfidence: high, medium or low; use low when uncertain. State in valuationNote that it is an unverified model estimate, not a professional appraisal. Return only JSON.";
             JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text",prompt+" Existing hints: "+context.substring(0,Math.min(context.length(),8000))))
                 .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",picture).put("detail","high")));
-            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",2500);
+            JSONObject body=new JSONObject().put("model",model).put("service_tier","default").put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",2500);
             if(model.startsWith("gpt-6"))body.put("reasoning_effort","medium");
             c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
             c.setConnectTimeout(20000);c.setReadTimeout(180000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
-            try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+            attempted=true;try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
             int status=c.getResponseCode();
             if(status!=200)throw new IOException("HTTP "+status+" – zkontrolujte model, klíč a kredit API.");
-            JSONObject response=new JSONObject(read(c.getInputStream(),2*1024*1024));
+            response=new JSONObject(read(c.getInputStream(),2*1024*1024));
             String raw=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
             reply.put("result",new JSONObject(raw));
         }catch(Exception e){try{reply.put("id",requestId).put("error",e instanceof java.net.SocketTimeoutException?"Vypršel časový limit. Zkuste znovu.":e instanceof IOException?e.getMessage():"AI nevrátila platné údaje. Zkuste znovu.");}catch(Exception ignored){}}
         finally{if(c!=null)c.disconnect();}
         js("stampDetailReady",reply.toString());
+        if(attempted)reportApiCost("Podrobná analýza známky",model,response);
     }
     // The second image carries an explicit 0–1000 visual coordinate system, independent of model resize.
     private String coordinateGrid(String photoId) throws Exception {
@@ -291,6 +320,7 @@ public class MainActivity extends Activity {
         }finally{result.recycle();}
     }
     private void ai(String photoId,String key,String model,int expected){
+        HttpURLConnection c=null;JSONObject response=null;boolean attempted=false;
         try{
             if(key.isEmpty())throw new IOException("Zadejte vlastní API klíč.");
             js("aiProgress","Připravuji fotografii pro odeslání…");
@@ -304,12 +334,12 @@ public class MainActivity extends Activity {
                 .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",image).put("detail","high")))
                 .put(new JSONObject().put("type","text").put("text","Image TWO: same page with reference grid. Use the numbered ticks for every bbox."))
                 .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url",grid).put("detail","high")));
-            JSONObject body=new JSONObject().put("model",model).put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",10000);
+            JSONObject body=new JSONObject().put("model",model).put("service_tier","default").put("messages",new JSONArray().put(new JSONObject().put("role","user").put("content",content))).put("response_format",new JSONObject().put("type","json_object")).put("max_completion_tokens",10000);
             if(model.startsWith("gpt-6"))body.put("reasoning_effort","medium");
-            HttpURLConnection c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
+            c=(HttpURLConnection)new URL("https://api.openai.com/v1/chat/completions").openConnection();
             c.setConnectTimeout(20000);c.setReadTimeout(300000);c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Authorization","Bearer "+key);c.setRequestProperty("Content-Type","application/json");
             js("aiProgress","Odesílám fotografii do OpenAI…");
-            try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+            attempted=true;try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
             js("aiProgress","AI analyzuje stránku alba. Může to trvat několik minut…");
             int status=c.getResponseCode();
             if(status!=200){
@@ -318,11 +348,12 @@ public class MainActivity extends Activity {
                 throw new IOException("HTTP "+status+" – "+reason);
             }
             js("aiProgress","Zpracovávám nalezené známky…");
-            JSONObject response=new JSONObject(read(c.getInputStream(),4*1024*1024));c.disconnect();
+            response=new JSONObject(read(c.getInputStream(),4*1024*1024));
             String result=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
             new JSONObject(result).getJSONArray("stamps");js("aiReady",result);
         }catch(java.net.SocketTimeoutException e){error("Rozpoznávání AI: vypršel časový limit. Zkuste znovu, případně použijte menší fotografii.");}
         catch(Exception e){error("Rozpoznávání AI: "+(e.getMessage()==null?"Neznámá chyba":e.getMessage()));}
+        finally{if(c!=null)c.disconnect();if(attempted)reportApiCost("Rozpoznání stránky alba",model,response);}
     }
     private static int versionCode(String tag){
         try{String[] a=tag.replaceFirst("^v","").split("\\.");if(a.length!=3)return -1;int major=Integer.parseInt(a[0]),minor=Integer.parseInt(a[1]),patch=Integer.parseInt(a[2]);if(major<0||minor<0||patch<0||minor>9||patch>9)return -1;return major*100+minor*10+patch;}catch(Exception e){return -1;}
