@@ -1,4 +1,4 @@
-# Známkovník 1.0.5
+# Známkovník 1.0.6
 
 Android 9+ · Jan Carbol / OpenAI
 
@@ -31,3 +31,5 @@ Verze 1.0.4: analýza samostatného výřezu v detailu, odhad roku vydání a or
 
 
 Verze 1.0.5: výběr fotografie přímo z galerie nebo ze souborů, otočení stránky o 90° v obou směrech se zachováním výřezů, zvětšení jednotlivých známek gestem dvou prstů nebo tlačítky.
+
+Verze 1.0.6: po každém AI požadavku (stránka, detail, test) zobrazuje okno odhad ceny z vrácené spotřeby API, v USD a orientačně v Kč. Standardní sazby dle https://developers.openai.com/api/docs/pricing k 26. 12. 2026; kurz USD/CZK je ručně upravitelný. Při chybějící spotřebě nebo neznámém modelu se cena neodhaduje. Nejde o konečné vyúčtování.
