@@ -6,8 +6,8 @@ android {
         applicationId 'cz.carbol.znamkovnik'
         minSdk 28
         targetSdk 34
-        versionCode 104
-        versionName '1.0.4'
+        versionCode 105
+        versionName '1.0.5'
     }
     signingConfigs {
         release {
@@ -22,3 +22,4 @@ android {
     buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
 }
 dependencies { implementation 'androidx.core:core:1.13.1' }
+
