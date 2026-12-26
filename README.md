@@ -1,4 +1,4 @@
-# Známkovník 1.0.4
+# Známkovník 1.0.5
 
 Android 9+ · Jan Carbol / OpenAI
 
@@ -28,3 +28,6 @@ Verze 1.0.2 opravuje potvrzovací dialogy WebView a zobrazuje stav rozpoznáván
 Verze 1.0.3 používá originální fotografii a druhý snímek s očíslovanou mřížkou, validuje formát bbox a nabízí GPT-6.2 Sol a GPT-6 Luna. Model nemusí přesně lokalizovat známky, výřezy zkontrolujte.
 
 Verze 1.0.4: analýza samostatného výřezu v detailu, odhad roku vydání a orientační rozpětí ceny za kus v CZK. Odhad je bez živých tržních dat, lze jej upravit. Export CSV obsahuje nové cenové údaje.
+
+
+Verze 1.0.5: výběr fotografie přímo z galerie nebo ze souborů, otočení stránky o 90° v obou směrech se zachováním výřezů, zvětšení jednotlivých známek gestem dvou prstů nebo tlačítky.
